@@ -1,3 +1,8 @@
+.App footer a {
+  color: #77e9c1;
+  text-underline-offset: 4px;
+}
+
 body {
   margin: 0;
   font-family: sans-serif;
