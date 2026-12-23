@@ -274,6 +274,9 @@ function App() {
                     ))}
                 </ul>
             </div>
+            <footer>
+                <a href="./terms.html">Website Terms of Use</a>
+            </footer>
         </div>
     );
 }
