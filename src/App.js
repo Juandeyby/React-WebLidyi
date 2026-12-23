@@ -1,284 +1,114 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useState, useEffect } from "react";
+import Landscape from "./Landscape";
+import Radio from "./Radio";
 import "./App.css";
 
-const API = "https://lidyi.com/config";
-const ICECAST_STATUS = "https://lidyi.com/radio/status.xsl";
-const STREAM_URL = "https://lidyi.com/radio/stream.mp3";
-
-function App() {
-    const audioRef = useRef(null);
-
-    /* =========================
-       STATE FROM LIQUIDSOAP
-    ========================= */
-    const [queue, setQueue] = useState([]);
-    const [sourceType, setSourceType] = useState("random");
-    const [elapsed, setElapsed] = useState(0);
-    const [remaining, setRemaining] = useState(0);
-    const [duration, setDuration] = useState(0);
-
-    /* =========================
-       STATE FROM ICECAST
-    ========================= */
-    const [nowPlaying, setNowPlaying] = useState("");
-    const [listeners, setListeners] = useState(0);
-
-    /* =========================
-       UI STATE
-    ========================= */
-    const [library, setLibrary] = useState([]);
-    const [search, setSearch] = useState("");
-
-    const [isLive, setIsLive] = useState(false);
-    const [reconnectAttempts, setReconnectAttempts] = useState(0);
-
-    /* =========================
-       LOAD LIQUIDSOAP STATUS
-    ========================= */
-    const loadLiquidsoapStatus = async () => {
-        const res = await fetch(`${API}/status`, { cache: "no-store" });
-        const data = await res.json();
-        const map = Object.fromEntries(data);
-
-        setQueue(map.queue ? JSON.parse(map.queue) : []);
-        setSourceType(map.source || "random");
-        setElapsed(Number(map.elapsed || 0));
-        setRemaining(Number(map.remaining || 0));
-        setDuration(Number(map.duration || 0));
-    };
-
-    /* =========================
-       LOAD ICECAST STATUS (REAL NOW PLAYING)
-    ========================= */
-    const loadIcecastStatus = async () => {
-        try {
-            const res = await fetch(ICECAST_STATUS, { cache: "no-store" });
-            const html = await res.text();
-
-            const doc = new DOMParser().parseFromString(html, "text/html");
-
-            // Find all mount headers
-            const mounts = Array.from(doc.querySelectorAll("h3.mount"));
-
-            // Find EXACT mount
-            const streamMount = mounts.find(
-                h => h.textContent.trim() === "Mount Point /stream.mp3"
-            );
-
-            if (!streamMount) {
-                console.warn("Mount /stream.mp3 not found");
-                return;
+const radio = /\/radio(?:\.html)?\/?$/.test(window.location.pathname);
+export default function App() {
+  const [lang, setLang] = useState(
+    () =>
+      localStorage.getItem("language") ||
+      (navigator.language.startsWith("es") ? "es" : "en"),
+  );
+  const [night, setNight] = useState(
+    () => localStorage.getItem("theme") !== "light",
+  );
+  const t = (en, es) => (lang === "es" ? es : en);
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.title = radio ? "Lidyi Radio • Lidyi Studios" : "Lidyi Studios";
+    localStorage.setItem("language", lang);
+    localStorage.setItem("theme", night ? "dark" : "light");
+  }, [lang, night]);
+  return (
+    <div
+      className={
+        "site " + (night ? "dark " : "light ") + (radio ? "radio" : "home")
+      }
+    >
+      <div className="art">
+        <Landscape night={night} />
+      </div>
+      <header>
+        <a className="brand" href="./">
+          <img src="./lidyi.svg" alt="" />
+          Lidyi Studios
+        </a>
+        <nav>
+          <a href="./" aria-current={!radio ? "page" : undefined}>
+            {t("Studio", "Estudio")}
+          </a>
+          <a href="./radio.html" aria-current={radio ? "page" : undefined}>
+            Radio
+          </a>
+        </nav>
+        <div className="settings">
+          <button
+            onClick={() => setLang(lang === "es" ? "en" : "es")}
+            aria-label={t("Switch to Spanish", "Cambiar a inglés")}
+          >
+            <span className={lang === "en" ? "active" : ""}>EN</span> /{" "}
+            <span className={lang === "es" ? "active" : ""}>ES</span>
+          </button>
+          <button
+            aria-label={
+              night
+                ? t("Light theme", "Tema claro")
+                : t("Dark theme", "Tema oscuro")
             }
-
-            // The .roundbox is the container of this mount
-            const roundbox = streamMount.closest(".roundbox");
-            if (!roundbox) return;
-
-            const rows = roundbox.querySelectorAll("table tr");
-
-            let playing = "";
-            let currentListeners = 0;
-
-            rows.forEach(row => {
-                const cells = row.querySelectorAll("td");
-                if (cells.length !== 2) return;
-
-                const label = cells[0].textContent.trim();
-                const value = cells[1].textContent.trim();
-
-                if (label === "Currently playing:") {
-                    playing = value;
-                }
-
-                if (label === "Listeners (current):") {
-                    currentListeners = parseInt(value, 10) || 0;
-                }
-            });
-
-            setNowPlaying(playing);
-            setListeners(currentListeners);
-        } catch (err) {
-            console.error("Icecast status error:", err);
-        }
-    };
-
-    /* =========================
-       LOAD LIBRARY (ONCE)
-    ========================= */
-    const loadLibrary = async () => {
-        const res = await fetch(`${API}/library`, { cache: "no-store" });
-        const data = await res.json();
-
-        if (Array.isArray(data) && data.length > 0) {
-            setLibrary(JSON.parse(data[0][1]));
-        }
-    };
-
-    /* =========================
-       CONTROLS
-    ========================= */
-    const skipSong = async () => {
-        await fetch(`${API}/skip`, { cache: "no-store" });
-    };
-
-    const requestSong = async (songPath) => {
-        const fileName = songPath.split("/").pop();
-        await fetch(
-            `${API}/next?keyword=${encodeURIComponent(fileName)}`,
-            { cache: "no-store" }
-        );
-        setSearch("");
-    };
-
-    /* =========================
-       FILTERED LIBRARY
-    ========================= */
-    const filteredLibrary = useMemo(() => {
-        if (!search) return [];
-        return library.filter((song) =>
-            song.toLowerCase().includes(search.toLowerCase())
-        );
-    }, [search, library]);
-
-    /* =========================
-       AUDIO EVENTS
-    ========================= */
-    const handlePlay = () => {
-        setIsLive(true);
-        setReconnectAttempts(0);
-        if (audioRef.current) audioRef.current.muted = false;
-    };
-
-    const handlePause = () => setIsLive(false);
-
-    const handleError = () => {
-        setIsLive(false);
-        if (reconnectAttempts >= 5) return;
-
-        const delay = Math.min(3000 * (reconnectAttempts + 1), 15000);
-        setTimeout(() => {
-            audioRef.current?.play().catch(() => {});
-            setReconnectAttempts((a) => a + 1);
-        }, delay);
-    };
-
-    /* =========================
-       INIT
-    ========================= */
-    useEffect(() => {
-        loadLiquidsoapStatus();
-        loadIcecastStatus();
-        loadLibrary();
-
-        const interval = setInterval(() => {
-            loadLiquidsoapStatus();
-            loadIcecastStatus();
-        }, 5000);
-
-        return () => clearInterval(interval);
-    }, []);
-
-    const progress =
-        duration > 0 ? Math.min(100, (elapsed / duration) * 100) : 0;
-
-    return (
-        <div className="App">
-            <h1>
-                🎧 Live Radio{" "}
-                <span className={isLive ? "live on" : "live off"}>
-          {isLive ? "🔴 LIVE" : "⚫ OFFLINE"}
-        </span>
-            </h1>
-
-            <p>👥 Listeners: {listeners}</p>
-
-            {/* AUDIO */}
-            <audio
-                ref={audioRef}
-                controls
-                autoPlay
-                muted
-                preload="none"
-                playsInline
-                onPlay={handlePlay}
-                onPause={handlePause}
-                onError={handleError}
+            onClick={() => setNight(!night)}
+          >
+            <svg
+              width="21"
+              height="21"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
             >
-                <source
-                    src={`${STREAM_URL}?nocache=${Date.now()}`}
-                    type="audio/mpeg"
-                />
-            </audio>
-
-            {/* NOW PLAYING */}
-            <div className="panel">
-                <h2>
-                    ▶ Now Playing{" "}
-                    <span className="badge">
-            {sourceType === "queue" ? "REQUEST" : "RANDOM"}
-          </span>
-                </h2>
-
-                <p>{nowPlaying || "—"}</p>
-
-                <div className="progress">
-                    <div className="bar" style={{ width: `${progress}%` }} />
-                </div>
-
-                <small>
-                    ⏱ {Math.floor(elapsed)}s elapsed ·{" "}
-                    {Math.floor(remaining)}s remaining
-                </small>
-
-                <h3>⏭ Queue</h3>
-                <ul>
-                    {queue.length === 0 && <li>Empty</li>}
-                    {queue.map((s, i) => (
-                        <li key={i}>{s.split("/").pop()}</li>
-                    ))}
-                </ul>
-
-                <button onClick={skipSong}>⏩ Skip</button>
-            </div>
-
-            {/* SEARCH */}
-            <div className="panel">
-                <h2>🎶 Request Song</h2>
-
-                <input
-                    placeholder="Search song..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                />
-
-                {filteredLibrary.slice(0, 20).map((song, i) => (
-                    <button key={i} onClick={() => requestSong(song)}>
-                        ➕ {song.split("/").pop()}
-                    </button>
-                ))}
-            </div>
-
-            {/* FULL LIBRARY (THIS WAS MISSING) */}
-            <div className="panel library">
-                <h2>📚 Full Library ({library.length})</h2>
-
-                {library.length === 0 && <p>No songs loaded</p>}
-
-                <ul className="library-list">
-                    {library.map((song, i) => (
-                        <li key={i}>
-                            <button onClick={() => requestSong(song)}>
-                                ➕ {song.split("/").pop()}
-                            </button>
-                        </li>
-                    ))}
-                </ul>
-            </div>
-            <footer>
-                <a href="./terms.html">Website Terms of Use</a>
-            </footer>
+              {night ? (
+                <>
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1" />
+                </>
+              ) : (
+                <path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z" />
+              )}
+            </svg>
+          </button>
         </div>
-    );
+      </header>
+      {radio ? (
+        <Radio t={t} />
+      ) : (
+        <main className="hero">
+          <div className="eyebrow">
+            {t("Game studio • Peru", "Estudio de videojuegos • Perú")}
+          </div>
+          <h1>
+            Lidyi Studios<span>.</span>
+          </h1>
+          <p>
+            {t(
+              "We make games in Peru. Our latest adventure takes a daring crow across a farm guarded by scarecrows.",
+              "Creamos videojuegos en Perú. En nuestra última aventura, un cuervo audaz recorre una granja vigilada por espantapájaros.",
+            )}
+          </p>
+          <a className="cta" href="./radio.html">
+            <i aria-hidden="true">▂▅▇▃▆</i>
+            {t("Listen to Lidyi Radio", "Escuchar Lidyi Radio")}
+            <b>→</b>
+          </a>
+        </main>
+      )}
+      <footer>
+        <span>© {new Date().getFullYear()} Lidyi Studios</span>
+        <a href="mailto:deyby57@gmail.com">{t("Contact", "Contacto")}</a>
+        <a href="./terms.html" hrefLang="en">
+          {t("Terms of use", "Términos de uso (EN)")}
+        </a>
+      </footer>
+    </div>
+  );
 }
-
-export default App;
